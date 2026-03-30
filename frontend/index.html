@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#f5f5f4">
+<title>dbmoggin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/dagre/0.8.5/dagre.min.js"></script>
+</head>
+<body>
+
+<header class="header" id="app-header" style="display:none;">
+  <div class="header-left">
+    <div class="logo"><span class="logo-accent">db</span>moggin</div>
+    <div class="header-stats">
+      <span class="stat-pill" id="stat-tables">&mdash;</span>
+      <span class="stat-pill" id="stat-cols">&mdash;</span>
+      <span class="stat-pill" id="stat-rels">&mdash;</span>
+    </div>
+  </div>
+  <div class="header-right">
+    <span class="conn-info" id="conn-info"></span>
+    <button class="disconnect-btn" id="disconnect-btn" onclick="doDisconnect()">Disconnect</button>
+    <div class="view-toggle" id="view-toggle">
+      <button class="view-btn" data-view="map" onclick="switchView('map')">Map</button>
+      <button class="view-btn" data-view="list" onclick="switchView('list')">List</button>
+    </div>
+    <button class="theme-toggle" id="theme-toggle" onclick="toggleTheme()" title="Toggle theme" aria-label="Toggle theme">
+      <svg class="theme-icon-sun" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1M8 13.5v1M1.5 8h1M13.5 8h1M3.4 3.4l.7.7M11.9 11.9l.7.7M3.4 12.6l.7-.7M11.9 4.1l.7-.7"/></svg>
+      <svg class="theme-icon-moon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 8.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z"/></svg>
+    </button>
+    <div class="conn-status connecting" id="conn-status">
+      <span class="conn-dot"></span>connecting&hellip;
+    </div>
+  </div>
+</header>
+
+<!-- Connection form (shown when no DB connected) -->
+<div class="connection-page" id="connection-page">
+  <div class="connection-form-container">
+    <div class="connection-form">
+      <div class="cf-logo"><span class="logo-accent">db</span>moggin</div>
+      <div class="cf-tagline">your schema, but it mogs</div>
+
+      <div class="form-tabs">
+        <button class="form-tab active" id="tab-string" onclick="switchConnTab('string')">Connection String</button>
+        <button class="form-tab" id="tab-creds" onclick="switchConnTab('creds')">Credentials</button>
+      </div>
+
+      <!-- Tab 1: Connection String -->
+      <div class="conn-tab-panel" id="panel-string">
+        <div class="form-group">
+          <label class="form-label" for="conn-string">Connection string</label>
+          <input class="form-input" type="text" id="conn-string"
+                 placeholder="postgres://user:password@localhost:5432/database"
+                 autocomplete="off" spellcheck="false">
+          <div class="form-hint">Paste your PostgreSQL connection string</div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Credentials -->
+      <div class="conn-tab-panel" id="panel-creds" style="display:none;">
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="conn-host">Host</label>
+            <input class="form-input" type="text" id="conn-host" value="localhost" autocomplete="off">
+          </div>
+          <div class="form-group port">
+            <label class="form-label" for="conn-port">Port</label>
+            <input class="form-input" type="text" id="conn-port" value="5432" autocomplete="off">
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="conn-database">Database</label>
+          <input class="form-input" type="text" id="conn-database" placeholder="my_database" autocomplete="off">
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="conn-user">Username</label>
+            <input class="form-input" type="text" id="conn-user" value="postgres" autocomplete="off">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="conn-password">Password</label>
+            <input class="form-input" type="password" id="conn-password" placeholder="" autocomplete="off">
+          </div>
+        </div>
+      </div>
+
+      <!-- Error display -->
+      <div class="form-error" id="conn-error" style="display:none;"></div>
+
+      <!-- Connect button -->
+      <button class="connect-btn" id="connect-btn" onclick="doConnect()">Connect</button>
+    </div>
+
+    <!-- Theme toggle on connection page -->
+    <button class="theme-toggle cf-theme-toggle" onclick="toggleTheme()" title="Toggle theme" aria-label="Toggle theme">
+      <svg class="theme-icon-sun" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1M8 13.5v1M1.5 8h1M13.5 8h1M3.4 3.4l.7.7M11.9 11.9l.7.7M3.4 12.6l.7-.7M11.9 4.1l.7-.7"/></svg>
+      <svg class="theme-icon-moon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 8.5a5.5 5.5 0 01-7-7 5.5 5.5 0 107 7z"/></svg>
+    </button>
+  </div>
+</div>
+
+<main class="main" style="display:none;">
+  <div class="search-wrap">
+    <input class="search-input" type="text" id="search-input"
+           placeholder="Search tables..." oninput="filterTables()" autocomplete="off" spellcheck="false">
+    <kbd class="search-kbd">/</kbd>
+  </div>
+
+  <div class="table-list" id="table-list">
+    <div class="msg">Loading schema&hellip;</div>
+  </div>
+</main>
+
+<div class="map-container" id="map-container" style="display:none;">
+  <svg id="schema-map" width="100%" height="100%">
+    <defs>
+      <marker id="arrow-marker" viewBox="0 0 10 6" refX="10" refY="3"
+              markerWidth="8" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0,0 L10,3 L0,6" fill="#9ca3af" opacity="0.7"/>
+      </marker>
+      <marker id="arrow-marker-purple" viewBox="0 0 10 6" refX="10" refY="3"
+              markerWidth="8" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0,0 L10,3 L0,6" fill="var(--accent-purple)"/>
+      </marker>
+      <marker id="arrow-marker-teal" viewBox="0 0 10 6" refX="10" refY="3"
+              markerWidth="8" markerHeight="6" orient="auto-start-reverse">
+        <path d="M0,0 L10,3 L0,6" fill="var(--accent-teal)"/>
+      </marker>
+    </defs>
+    <g class="zoom-group"></g>
+  </svg>
+  <div class="map-controls">
+    <div class="layout-toggle" id="layout-toggle">
+      <button class="layout-btn active" data-layout="flow" onclick="switchMapLayout('flow')">Flow</button>
+      <button class="layout-btn" data-layout="force" onclick="switchMapLayout('force')">Force</button>
+    </div>
+    <span class="map-ctrl-sep"></span>
+    <button class="map-ctrl-btn" onclick="mapZoomOut()" title="Zoom out">&minus;</button>
+    <span class="map-zoom-level" id="map-zoom-level">100%</span>
+    <button class="map-ctrl-btn" onclick="mapZoomIn()" title="Zoom in">+</button>
+    <button class="map-ctrl-btn map-ctrl-reset" onclick="mapFitToView()" title="Fit all">&#x27F2; Reset</button>
+  </div>
+</div>
+
+<div class="map-peek-popover" id="map-peek-popover" style="display:none;">
+  <div class="map-peek-header">
+    <span class="map-peek-title" id="map-peek-title"></span>
+    <button class="peek-close" onclick="closeMapPeek()"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  </div>
+  <div class="map-peek-body" id="map-peek-body"></div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
