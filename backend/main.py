@@ -52,11 +52,11 @@ ws_manager = ConnectionManager()
 async def lifespan(app: FastAPI):
     """Manage startup and shutdown lifecycle."""
     if verbose:
-        logger.info("dbmoggin is running at http://%s:%s", config.app_host, config.app_port)
+        logger.info("dbmoggin is running at http://localhost:%s", config.app_port)
         logger.info("Verbose mode enabled")
         logger.info("Waiting for database connection...")
     else:
-        print(f"\n  dbmoggin is running at http://{config.app_host}:{config.app_port}\n")
+        print(f"\n  dbmoggin is running at http://localhost:{config.app_port}\n")
 
     yield
 

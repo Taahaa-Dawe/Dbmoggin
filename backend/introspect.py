@@ -1,9 +1,12 @@
 """PostgreSQL schema introspection for dbmoggin."""
 
+import logging
 from datetime import datetime, timezone
 from typing import Any
 
 import asyncpg
+
+logger = logging.getLogger("dbmoggin")
 
 
 INTROSPECTION_QUERY = """
@@ -81,6 +84,28 @@ SINGLE_TABLE_QUERY = INTROSPECTION_QUERY.replace(
 )
 
 
+PG_CATALOG_FK_QUERY = """
+SELECT
+    cn.nspname AS table_schema,
+    cl.relname AS table_name,
+    a.attname AS column_name,
+    cnf.nspname AS foreign_table_schema,
+    clf.relname AS foreign_table_name,
+    af.attname AS foreign_column_name,
+    co.conname AS constraint_name
+FROM pg_catalog.pg_constraint co
+JOIN pg_catalog.pg_class cl ON co.conrelid = cl.oid
+JOIN pg_catalog.pg_namespace cn ON cl.relnamespace = cn.oid
+JOIN pg_catalog.pg_class clf ON co.confrelid = clf.oid
+JOIN pg_catalog.pg_namespace cnf ON clf.relnamespace = cnf.oid
+JOIN pg_catalog.pg_attribute a ON a.attrelid = co.conrelid AND a.attnum = ANY(co.conkey)
+JOIN pg_catalog.pg_attribute af ON af.attrelid = co.confrelid AND af.attnum = ANY(co.confkey)
+WHERE co.contype = 'f'
+  AND cn.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+ORDER BY cn.nspname, cl.relname, a.attname;
+"""
+
+
 def _build_schema_dict(rows: list[asyncpg.Record]) -> dict[str, Any]:
     """Transform flat introspection rows into structured schema dict."""
     tables_map: dict[tuple[str, str], dict[str, Any]] = {}
@@ -149,11 +174,76 @@ def _build_schema_dict(rows: list[asyncpg.Record]) -> dict[str, Any]:
     }
 
 
+def _merge_pg_catalog_fks(schema_dict: dict, fk_rows: list) -> dict:
+    """Merge FK relationships from pg_catalog into the schema dict."""
+    relationships = []
+
+    tables_by_key = {}
+    for table in schema_dict["tables"]:
+        key = (table["schema"], table["name"])
+        tables_by_key[key] = table
+
+    for row in fk_rows:
+        table_schema = row["table_schema"]
+        table_name = row["table_name"]
+        column_name = row["column_name"]
+        fk_schema = row["foreign_table_schema"]
+        fk_table = row["foreign_table_name"]
+        fk_column = row["foreign_column_name"]
+        constraint = row["constraint_name"]
+
+        relationships.append({
+            "from_schema": table_schema,
+            "from_table": table_name,
+            "from_column": column_name,
+            "to_schema": fk_schema,
+            "to_table": fk_table,
+            "to_column": fk_column,
+            "constraint_name": constraint,
+        })
+
+        table_key = (table_schema, table_name)
+        if table_key in tables_by_key:
+            for col in tables_by_key[table_key]["columns"]:
+                if col["name"] == column_name:
+                    col["fk"] = {
+                        "schema": fk_schema,
+                        "table": fk_table,
+                        "column": fk_column,
+                        "constraint": constraint,
+                    }
+                    break
+
+    schema_dict["relationships"] = relationships
+    schema_dict["stats"]["relationship_count"] = len(relationships)
+
+    return schema_dict
+
+
 async def introspect_full_schema(pool: asyncpg.Pool) -> dict[str, Any]:
     """Introspect all tables, columns, PKs, FKs, and row counts."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(INTROSPECTION_QUERY)
-    return _build_schema_dict(rows)
+
+    result = _build_schema_dict(rows)
+
+    # If no FK relationships found via information_schema,
+    # try pg_catalog as a fallback (works on read replicas)
+    if result["stats"]["relationship_count"] == 0:
+        try:
+            async with pool.acquire() as conn:
+                fk_rows = await conn.fetch(PG_CATALOG_FK_QUERY)
+
+            if fk_rows:
+                result = _merge_pg_catalog_fks(result, fk_rows)
+                logger.info(
+                    "Used pg_catalog fallback: found %d FK relationships",
+                    len(fk_rows),
+                )
+        except Exception as e:
+            logger.warning("pg_catalog FK fallback failed: %s", e)
+
+    return result
 
 
 async def introspect_single_table(
