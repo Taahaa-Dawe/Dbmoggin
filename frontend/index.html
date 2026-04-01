@@ -119,6 +119,19 @@
 </main>
 
 <div class="map-container" id="map-container" style="display:none;">
+  <!-- Focus mode indicator bar -->
+  <div class="focus-bar" id="focus-bar" style="display:none;">
+    <span>Focused on: <strong id="focus-bar-name"></strong></span>
+    <button class="focus-bar-close" onclick="mapExitFocus()" title="Exit focus mode">&times;</button>
+  </div>
+
+  <!-- Map search bar -->
+  <div class="map-search-wrap" id="map-search-wrap">
+    <input class="search-input map-search-input" type="text" id="map-search-input"
+           placeholder="Search tables..." oninput="mapFilterSearch()" autocomplete="off" spellcheck="false">
+    <kbd class="search-kbd map-search-kbd">/</kbd>
+  </div>
+
   <svg id="schema-map" width="100%" height="100%">
     <defs>
       <marker id="arrow-marker" viewBox="0 0 10 6" refX="10" refY="3"
@@ -136,7 +149,31 @@
     </defs>
     <g class="zoom-group"></g>
   </svg>
+
+  <!-- Minimap -->
+  <div class="minimap" id="minimap">
+    <svg id="minimap-svg" width="100%" height="100%"></svg>
+  </div>
+  <button class="minimap-toggle-btn" id="minimap-toggle-btn" onclick="toggleMinimap()" title="Toggle minimap">
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1" y="1" width="6" height="6" rx="1"/><rect x="9" y="1" width="6" height="6" rx="1"/><rect x="1" y="9" width="6" height="6" rx="1"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+  </button>
+
+  <!-- Domain legend -->
+  <div class="domain-legend" id="domain-legend" style="display:none;">
+    <div class="domain-legend-header" onclick="toggleDomainLegend()">
+      <span>Domains</span>
+      <svg class="domain-legend-chevron" width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 4l4 4-4 4"/></svg>
+    </div>
+    <div class="domain-legend-body" id="domain-legend-body"></div>
+  </div>
+
+  <!-- Map controls -->
   <div class="map-controls">
+    <div class="cols-toggle" id="cols-toggle">
+      <button class="cols-toggle-btn active" data-mode="all" onclick="setKeysOnly(false)">All cols</button>
+      <button class="cols-toggle-btn" data-mode="keys" onclick="setKeysOnly(true)">Keys only</button>
+    </div>
+    <span class="map-ctrl-sep"></span>
     <div class="layout-toggle" id="layout-toggle">
       <button class="layout-btn active" data-layout="flow" onclick="switchMapLayout('flow')">Flow</button>
       <button class="layout-btn" data-layout="force" onclick="switchMapLayout('force')">Force</button>

@@ -24,6 +24,12 @@ function toggleTheme() {
   }
   localStorage.setItem('dbmoggin-theme', next);
   updateThemeColor();
+  // Re-render map nodes to update domain colors for theme
+  if (state.activeView === 'map' && mapState.initialized && mapState.nodes.length) {
+    mapState.domains = detectDomains(mapState.nodes);
+    renderDomainLegend();
+    mapRenderNodes(new Set());
+  }
 }
 
 function updateThemeColor() {
@@ -32,7 +38,6 @@ function updateThemeColor() {
   if (meta) {
     meta.content = isDark ? '#1f1f23' : '#f5f5f4';
   }
-  // Update arrow marker colors for current theme
   var arrowPath = document.querySelector('#arrow-marker path');
   if (arrowPath) {
     arrowPath.setAttribute('fill', isDark ? '#6b6b76' : '#9ca3af');
@@ -123,7 +128,6 @@ function getIncomingConnections(table) {
   for (var i = 0; i < rels.length; i++) {
     var r = rels[i];
     if (r.to_table === table.name && r.to_schema === table.schema) {
-      // Avoid self-references showing as both outgoing and incoming
       if (r.from_table === table.name && r.from_schema === table.schema) continue;
       incoming.push({
         table: r.from_table,
@@ -140,7 +144,7 @@ async function loadSchema(refresh) {
   var url = refresh ? '/api/schema?refresh=true' : '/api/schema';
   try {
     var resp = await fetch(url);
-    if (resp.status === 503) return; // no DB connected, ignore
+    if (resp.status === 503) return;
     if (!resp.ok) throw new Error('API returned ' + resp.status);
     state.schema = await resp.json();
     updateStats();
@@ -183,7 +187,6 @@ function renderTables() {
 
     html += '<div class="tcard' + (isOpen ? ' open' : '') + '" id="tcard-' + escapeHtml(key) + '">';
 
-    // Header row
     html += '<div class="tcard-head" onclick="toggleTable(\'' + escapeHtml(key) + '\')">';
     html += ICON.chevron;
     if (t.schema !== 'public') {
@@ -199,7 +202,6 @@ function renderTables() {
     html += '</span>';
     html += '</div>';
 
-    // Body (columns + connections + peek)
     html += '<div class="tcard-body"><div class="tcard-inner">';
     html += renderColumns(t);
     html += renderConnections(t);
@@ -285,7 +287,6 @@ function renderPeek(t) {
   var key = tableKey(t.schema, t.name);
   var html = '';
 
-  // Peek button row
   html += '<div class="peek-actions">';
   if (state.peeked[key]) {
     html += '<button class="peek-btn" onclick="event.stopPropagation(); peekData(\'' +
@@ -298,13 +299,11 @@ function renderPeek(t) {
   }
   html += '</div>';
 
-  // Loading
   if (state.peekLoading.has(key)) {
     html += '<div class="peek-loading">Loading data\u2026</div>';
     return html;
   }
 
-  // Data preview
   if (state.peeked[key]) {
     var preview = state.peeked[key];
 
@@ -379,7 +378,6 @@ function closePeek(key) {
 function scrollToTable(schema, table) {
   var key = tableKey(schema, table);
 
-  // Expand if collapsed
   if (!state.expanded.has(key)) {
     state.expanded.add(key);
     renderTables();
@@ -390,7 +388,6 @@ function scrollToTable(schema, table) {
 
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 
-  // Flash highlight
   el.classList.add('fk-flash');
   setTimeout(function() { el.classList.remove('fk-flash'); }, 700);
 }
@@ -405,16 +402,69 @@ document.addEventListener('keydown', function(e) {
   var active = document.activeElement;
   var isInput = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA');
 
-  // "/" to focus search
+  // "/" to focus search (works in both views)
   if (e.key === '/' && !isInput) {
     e.preventDefault();
-    var navFocused = document.querySelector('.tcard.nav-focus');
-    if (navFocused) navFocused.classList.remove('nav-focus');
-    document.getElementById('search-input').focus();
+    if (state.activeView === 'map') {
+      document.getElementById('map-search-input').focus();
+    } else {
+      var navFocused = document.querySelector('.tcard.nav-focus');
+      if (navFocused) navFocused.classList.remove('nav-focus');
+      document.getElementById('search-input').focus();
+    }
     return;
   }
 
-  // j/k vim-style navigation between tables
+  // Escape handling
+  if (e.key === 'Escape') {
+    // Map view: exit focus mode, clear map search, close peek
+    if (state.activeView === 'map') {
+      if (isInput && active.id === 'map-search-input') {
+        active.blur();
+        if (mapState.mapSearchFilter) {
+          mapState.mapSearchFilter = '';
+          active.value = '';
+          mapApplySearchFilter();
+        }
+        return;
+      }
+      if (mapState.focusedNodeId) {
+        mapExitFocus();
+        return;
+      }
+      if (mapState.peekNodeId) {
+        closeMapPeek();
+        return;
+      }
+      return;
+    }
+    // List view
+    if (isInput) {
+      active.blur();
+      if (state.filter) {
+        state.filter = '';
+        document.getElementById('search-input').value = '';
+        renderTables();
+      }
+      return;
+    }
+    var hadPeeks = Object.keys(state.peeked).length > 0;
+    state.peeked = {};
+    if (hadPeeks) renderTables();
+    return;
+  }
+
+  // Map search: Enter to navigate to match
+  if (e.key === 'Enter' && isInput && active.id === 'map-search-input') {
+    e.preventDefault();
+    mapSearchNavigate();
+    return;
+  }
+
+  // List-only shortcuts below
+  if (state.activeView !== 'list') return;
+
+  // j/k vim-style navigation
   if ((e.key === 'j' || e.key === 'k') && !isInput) {
     e.preventDefault();
     var cards = document.querySelectorAll('.tcard');
@@ -442,23 +492,6 @@ document.addEventListener('keydown', function(e) {
       toggleTable(key);
     }
     return;
-  }
-
-  // Escape: blur search / clear filter / close peeks
-  if (e.key === 'Escape') {
-    if (isInput) {
-      active.blur();
-      if (state.filter) {
-        state.filter = '';
-        document.getElementById('search-input').value = '';
-        renderTables();
-      }
-      return;
-    }
-    // Close all peeks
-    var hadPeeks = Object.keys(state.peeked).length > 0;
-    state.peeked = {};
-    if (hadPeeks) renderTables();
   }
 });
 
@@ -492,7 +525,6 @@ function connectWebSocket() {
     var data = JSON.parse(event.data);
 
     if (data.type === 'connected') {
-      // Connection established (initial WS connect or new DB connection)
       if (data.schema) {
         state.schema = data.schema;
         updateStats();
@@ -551,7 +583,6 @@ function showToast(message) {
     document.body.appendChild(toastContainer);
   }
 
-  // Max 3 visible toasts
   while (activeToasts.length >= 3) {
     var old = activeToasts.shift();
     if (old.parentNode) old.remove();
@@ -611,17 +642,120 @@ var mapState = {
   zoomGroup: null,
   nodes: [],
   links: [],
-  nodeMap: {},       // id -> node
+  nodeMap: {},
   expandedNodes: new Set(),
-  sampleCache: {},   // tableKey -> {col: val}
+  sampleCache: {},
   currentTransform: d3.zoomIdentity,
   hoveredNodeId: null,
   initialized: false,
   peekNodeId: null,
   layout: localStorage.getItem('dbmoggin-layout') || 'flow',
   animatingLayout: false,
+  // Focus mode
+  focusedNodeId: null,
+  // Keys-only toggle
+  keysOnly: localStorage.getItem('dbmoggin-keys-only') === 'true',
+  // Standalone collapse
+  standaloneCollapsed: localStorage.getItem('dbmoggin-standalone-collapsed') !== 'false',
+  standaloneSepY: null,
+  standaloneNodeIds: new Set(),
+  // Minimap
+  minimapVisible: localStorage.getItem('dbmoggin-minimap') !== 'false',
+  // Domain colors
+  domains: null,
+  // Map search
+  mapSearchFilter: '',
 };
 
+// ---- Domain color palette ----
+var domainColors = [
+  { bg: 'rgba(124, 58, 237, 0.08)', border: 'rgba(124, 58, 237, 0.2)', label: '#7c3aed' },
+  { bg: 'rgba(20, 184, 166, 0.08)', border: 'rgba(20, 184, 166, 0.2)', label: '#14b8a6' },
+  { bg: 'rgba(234, 88, 12, 0.08)', border: 'rgba(234, 88, 12, 0.2)', label: '#ea580c' },
+  { bg: 'rgba(37, 99, 235, 0.08)', border: 'rgba(37, 99, 235, 0.2)', label: '#2563eb' },
+  { bg: 'rgba(220, 38, 38, 0.08)', border: 'rgba(220, 38, 38, 0.2)', label: '#dc2626' },
+  { bg: 'rgba(22, 163, 74, 0.08)', border: 'rgba(22, 163, 74, 0.2)', label: '#16a34a' },
+  { bg: 'rgba(202, 138, 4, 0.08)', border: 'rgba(202, 138, 4, 0.2)', label: '#ca8a04' },
+  { bg: 'rgba(168, 85, 247, 0.08)', border: 'rgba(168, 85, 247, 0.2)', label: '#a855f7' },
+];
+
+var domainColorsDark = [
+  { bg: 'rgba(124, 58, 237, 0.12)', border: 'rgba(124, 58, 237, 0.25)', label: '#a78bfa' },
+  { bg: 'rgba(20, 184, 166, 0.12)', border: 'rgba(20, 184, 166, 0.25)', label: '#5eead4' },
+  { bg: 'rgba(234, 88, 12, 0.12)', border: 'rgba(234, 88, 12, 0.25)', label: '#fb923c' },
+  { bg: 'rgba(37, 99, 235, 0.12)', border: 'rgba(37, 99, 235, 0.25)', label: '#60a5fa' },
+  { bg: 'rgba(220, 38, 38, 0.12)', border: 'rgba(220, 38, 38, 0.25)', label: '#f87171' },
+  { bg: 'rgba(22, 163, 74, 0.12)', border: 'rgba(22, 163, 74, 0.25)', label: '#4ade80' },
+  { bg: 'rgba(202, 138, 4, 0.12)', border: 'rgba(202, 138, 4, 0.25)', label: '#fbbf24' },
+  { bg: 'rgba(168, 85, 247, 0.12)', border: 'rgba(168, 85, 247, 0.25)', label: '#c084fc' },
+];
+
+function detectDomains(nodes) {
+  var prefixCounts = {};
+  nodes.forEach(function(n) {
+    var parts = n.name.split('_');
+    if (parts.length > 1) {
+      var prefix = parts[0];
+      if (!prefixCounts[prefix]) prefixCounts[prefix] = [];
+      prefixCounts[prefix].push(n.name);
+    }
+  });
+
+  var isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  var palette = isDark ? domainColorsDark : domainColors;
+  var domains = {};
+  var colorIndex = 0;
+  var keys = Object.keys(prefixCounts).sort(function(a, b) {
+    return prefixCounts[b].length - prefixCounts[a].length;
+  });
+  keys.forEach(function(prefix) {
+    var tableNames = prefixCounts[prefix];
+    if (tableNames.length >= 2) {
+      domains[prefix] = {
+        color: palette[colorIndex % palette.length],
+        tables: tableNames,
+      };
+      colorIndex++;
+    }
+  });
+  return domains;
+}
+
+function getDomainColor(nodeName) {
+  if (!mapState.domains) return null;
+  var parts = nodeName.split('_');
+  if (parts.length < 2) return null;
+  var prefix = parts[0];
+  var d = mapState.domains[prefix];
+  return d ? d.color : null;
+}
+
+function renderDomainLegend() {
+  var legend = document.getElementById('domain-legend');
+  var body = document.getElementById('domain-legend-body');
+  if (!mapState.domains || Object.keys(mapState.domains).length === 0) {
+    legend.style.display = 'none';
+    return;
+  }
+  legend.style.display = '';
+  var html = '';
+  var keys = Object.keys(mapState.domains);
+  keys.forEach(function(prefix) {
+    var d = mapState.domains[prefix];
+    html += '<div class="domain-legend-item">';
+    html += '<span class="domain-legend-swatch" style="background:' + d.color.border + '"></span>';
+    html += '<span>' + escapeHtml(prefix) + ' (' + d.tables.length + ')</span>';
+    html += '</div>';
+  });
+  body.innerHTML = html;
+}
+
+function toggleDomainLegend() {
+  var legend = document.getElementById('domain-legend');
+  legend.classList.toggle('expanded');
+}
+
+// ---- Graph data ----
 function buildGraphData(schemaData) {
   var nodes = schemaData.tables.map(function(t) {
     var id = t.schema + '.' + t.name;
@@ -633,7 +767,6 @@ function buildGraphData(schemaData) {
       columns: t.columns,
       approxRows: t.estimated_rows,
       expanded: mapState.expandedNodes.has(id),
-      // Preserve positions if they exist
       x: existing ? existing.x : undefined,
       y: existing ? existing.y : undefined,
       fx: existing ? existing.fx : undefined,
@@ -697,6 +830,17 @@ function truncateText(text, maxChars) {
   return str.substring(0, maxChars - 2) + '..';
 }
 
+// ---- Keys-only column filtering ----
+function getVisibleColumns(node) {
+  if (!mapState.keysOnly) return node.columns;
+  return node.columns.filter(function(c) { return c.is_pk || c.fk; });
+}
+
+function getHiddenColCount(node) {
+  if (!mapState.keysOnly) return 0;
+  return node.columns.length - getVisibleColumns(node).length;
+}
+
 function getNodeWidth(node) {
   var nameLen = node.name.length;
   var w = Math.max(160, nameLen * 9 + 60);
@@ -706,7 +850,10 @@ function getNodeWidth(node) {
 
 function getNodeHeight(node) {
   if (!node.expanded) return 48;
-  return 48 + 1 + 8 + node.columns.length * 22 + 8;
+  var visCols = getVisibleColumns(node);
+  var hiddenCount = getHiddenColCount(node);
+  var moreRow = hiddenCount > 0 ? 22 : 0;
+  return 48 + 1 + 8 + visCols.length * 22 + moreRow + 8;
 }
 
 function getCollisionRadius(node) {
@@ -715,6 +862,32 @@ function getCollisionRadius(node) {
   return Math.sqrt(w * w + h * h) / 2 + 10;
 }
 
+function setKeysOnly(val) {
+  mapState.keysOnly = val;
+  localStorage.setItem('dbmoggin-keys-only', val ? 'true' : 'false');
+  updateKeysOnlyUI();
+  if (mapState.nodes.length) {
+    mapRenderNodes(new Set());
+    if (mapState.layout === 'flow') {
+      mapUpdatePositions();
+      mapUpdateLinkPaths();
+    } else if (mapState.simulation) {
+      mapState.simulation.force('collision').radius(function(nd) { return getCollisionRadius(nd); });
+      mapState.simulation.alpha(0.3).restart();
+    }
+    minimapUpdate();
+  }
+}
+
+function updateKeysOnlyUI() {
+  var btns = document.querySelectorAll('.cols-toggle-btn');
+  for (var i = 0; i < btns.length; i++) {
+    var mode = btns[i].getAttribute('data-mode');
+    btns[i].classList.toggle('active', mapState.keysOnly ? mode === 'keys' : mode === 'all');
+  }
+}
+
+// ---- Map init ----
 function mapInit() {
   if (mapState.initialized) return;
   mapState.initialized = true;
@@ -729,13 +902,33 @@ function mapInit() {
       mapState.currentTransform = event.transform;
       mapState.zoomGroup.attr('transform', event.transform);
       updateZoomLevel();
+      minimapUpdate();
     });
 
   svg.call(mapState.zoomBehavior);
 
+  // Click background to exit focus mode
+  svg.on('click', function(event) {
+    if (event.target === svg.node() || event.target.closest('.zoom-group') === mapState.zoomGroup.node()) {
+      // Only if clicking the SVG background (not a node)
+      if (!event.target.closest('.node-group') && !event.target.closest('.standalone-header-group')) {
+        if (mapState.focusedNodeId) {
+          mapExitFocus();
+        }
+      }
+    }
+  });
+
   // Create layers
   mapState.zoomGroup.append('g').attr('class', 'links-layer');
   mapState.zoomGroup.append('g').attr('class', 'nodes-layer');
+
+  // Init minimap visibility
+  var mm = document.getElementById('minimap');
+  if (!mapState.minimapVisible) mm.classList.add('hidden');
+
+  // Init keys-only UI
+  updateKeysOnlyUI();
 }
 
 function mapUpdateSchema() {
@@ -744,7 +937,6 @@ function mapUpdateSchema() {
   var data = buildGraphData(state.schema);
   var oldNodeIds = new Set(mapState.nodes.map(function(n) { return n.id; }));
 
-  // Track which nodes are new for animation
   var addedIds = new Set();
   data.nodes.forEach(function(n) {
     if (!oldNodeIds.has(n.id)) addedIds.add(n.id);
@@ -755,22 +947,23 @@ function mapUpdateSchema() {
   mapState.nodeMap = {};
   mapState.nodes.forEach(function(n) { mapState.nodeMap[n.id] = n; });
 
+  // Compute domains for color coding
+  mapState.domains = detectDomains(mapState.nodes);
+  renderDomainLegend();
+
   var svg = document.getElementById('schema-map');
   var w = svg.clientWidth;
   var h = svg.clientHeight;
   var isFirstRender = addedIds.size === mapState.nodes.length && mapState.nodes.length > 0;
 
-  // Update layout toggle UI
   updateLayoutToggleUI();
 
   if (mapState.layout === 'flow') {
-    // Stop any running simulation
     if (mapState.simulation) {
       mapState.simulation.stop();
       mapState.simulation = null;
     }
 
-    // Position new nodes at center before dagre calculates
     mapState.nodes.forEach(function(n) {
       if (n.x === undefined) {
         n.x = w / 2;
@@ -780,8 +973,6 @@ function mapUpdateSchema() {
 
     calculateDagreLayout(mapState.nodes, mapState.links);
 
-    // Resolve link source/target from string IDs to node objects
-    // (d3.forceLink does this automatically in force mode, but flow mode needs it explicitly)
     var nodeMap = {};
     mapState.nodes.forEach(function(n) { nodeMap[n.id] = n; });
     mapState.links.forEach(function(l) {
@@ -789,7 +980,6 @@ function mapUpdateSchema() {
       if (typeof l.target === 'string') l.target = nodeMap[l.target] || l.target;
     });
 
-    // Apply dagre positions directly
     mapState.nodes.forEach(function(n) {
       n.x = n.targetX !== undefined ? n.targetX : n.x;
       n.y = n.targetY !== undefined ? n.targetY : n.y;
@@ -807,7 +997,6 @@ function mapUpdateSchema() {
       setTimeout(function() { mapFitToView(); }, 100);
     }
   } else {
-    // Force layout
     mapState.nodes.forEach(function(n) {
       if (n.x === undefined) {
         n.x = w / 2 + (Math.random() - 0.5) * 100;
@@ -839,6 +1028,15 @@ function mapUpdateSchema() {
       setTimeout(function() { mapFitToView(); }, 600);
     }
   }
+
+  minimapUpdate();
+
+  // If we were in focus mode, re-apply
+  if (mapState.focusedNodeId) {
+    var fid = mapState.focusedNodeId;
+    mapState.focusedNodeId = null;
+    mapEnterFocus(fid);
+  }
 }
 
 // ---- Dagre hierarchical layout ----
@@ -855,7 +1053,6 @@ function calculateDagreLayout(nodes, links) {
   });
   g.setDefaultEdgeLabel(function() { return {}; });
 
-  // Identify connected vs standalone nodes
   var connectedIds = new Set();
   links.forEach(function(l) {
     var sid = typeof l.source === 'object' ? l.source.id : l.source;
@@ -865,6 +1062,7 @@ function calculateDagreLayout(nodes, links) {
   });
 
   var standaloneNodes = [];
+  mapState.standaloneNodeIds = new Set();
   nodes.forEach(function(n) {
     var w = getNodeWidth(n);
     var h = getNodeHeight(n);
@@ -872,12 +1070,10 @@ function calculateDagreLayout(nodes, links) {
       g.setNode(n.id, { width: w, height: h });
     } else {
       standaloneNodes.push(n);
+      mapState.standaloneNodeIds.add(n.id);
     }
   });
 
-  // Add edges: REVERSE direction so parents (referenced tables) rank higher
-  // link.source = child (has FK), link.target = parent (referenced)
-  // For dagre: parent -> child puts parent at top
   links.forEach(function(l) {
     var sid = typeof l.source === 'object' ? l.source.id : l.source;
     var tid = typeof l.target === 'object' ? l.target.id : l.target;
@@ -886,7 +1082,6 @@ function calculateDagreLayout(nodes, links) {
 
   dagre.layout(g);
 
-  // Apply dagre positions to connected nodes
   nodes.forEach(function(n) {
     if (connectedIds.has(n.id)) {
       var dn = g.node(n.id);
@@ -897,13 +1092,12 @@ function calculateDagreLayout(nodes, links) {
     }
   });
 
-  // Place standalone nodes in a row below the main graph
-  if (standaloneNodes.length > 0) {
+  // Place standalone nodes
+  if (standaloneNodes.length > 0 && !mapState.standaloneCollapsed) {
     var maxY = 0;
     nodes.forEach(function(n) {
       if (n.targetY !== undefined && n.targetY > maxY) maxY = n.targetY;
     });
-    // If no connected nodes, start from 0
     if (maxY === 0) maxY = 100;
 
     var separatorY = maxY + 100;
@@ -912,13 +1106,12 @@ function calculateDagreLayout(nodes, links) {
     var rowY = separatorY + 60;
     var totalW = 0;
     standaloneNodes.forEach(function(n) { totalW += getNodeWidth(n) + 40; });
-    totalW -= 40; // remove last gap
+    totalW -= 40;
 
-    // Center the row horizontally relative to the graph
     var graphCenterX = 0;
     var connCount = 0;
     nodes.forEach(function(n) {
-      if (n.targetX !== undefined) { graphCenterX += n.targetX; connCount++; }
+      if (n.targetX !== undefined && connectedIds.has(n.id)) { graphCenterX += n.targetX; connCount++; }
     });
     graphCenterX = connCount > 0 ? graphCenterX / connCount : 400;
 
@@ -929,6 +1122,20 @@ function calculateDagreLayout(nodes, links) {
       n.targetX = curX + w / 2;
       n.targetY = rowY;
       curX += w + 40;
+    });
+  } else if (standaloneNodes.length > 0 && mapState.standaloneCollapsed) {
+    // Collapsed: position standalone nodes off-screen but track separator Y
+    var maxY = 0;
+    nodes.forEach(function(n) {
+      if (n.targetY !== undefined && connectedIds.has(n.id) && n.targetY > maxY) maxY = n.targetY;
+    });
+    if (maxY === 0) maxY = 100;
+    mapState.standaloneSepY = maxY + 60;
+
+    // Hide standalone nodes by not giving them a visible position
+    standaloneNodes.forEach(function(n) {
+      n.targetX = 0;
+      n.targetY = mapState.standaloneSepY + 200;
     });
   } else {
     mapState.standaloneSepY = null;
@@ -946,25 +1153,22 @@ function switchMapLayout(mode) {
   if (!mapState.nodes.length) return;
 
   if (mode === 'flow') {
-    // Stop force simulation
     if (mapState.simulation) {
       mapState.simulation.stop();
       mapState.simulation = null;
     }
 
-    // Clear fixed positions from force mode
     mapState.nodes.forEach(function(n) {
       delete n.fx;
       delete n.fy;
     });
 
-    // Calculate dagre positions
     calculateDagreLayout(mapState.nodes, mapState.links);
 
-    // Animate nodes to dagre positions
     mapState.animatingLayout = true;
     mapState.zoomGroup.select('.nodes-layer')
       .selectAll('.node-group')
+      .filter(function(d) { return !mapState.standaloneCollapsed || !mapState.standaloneNodeIds.has(d.id); })
       .transition()
       .duration(500)
       .ease(d3.easeCubicInOut)
@@ -976,14 +1180,12 @@ function switchMapLayout(mode) {
         d.y = d.targetY;
       });
 
-    // Animate links during transition
     var startTime = Date.now();
     var animTimer = d3.timer(function() {
       var elapsed = Date.now() - startTime;
       var t = Math.min(elapsed / 500, 1);
-      t = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; // cubicInOut
+      t = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 
-      // Interpolate positions
       mapState.nodes.forEach(function(n) {
         if (n.targetX !== undefined) {
           var oldX = n.x, oldY = n.y;
@@ -1007,18 +1209,15 @@ function switchMapLayout(mode) {
         mapUpdateLinkPaths();
         mapUpdateStandaloneSeparator();
         setTimeout(function() { mapFitToView(); }, 50);
-        // Re-render nodes to update drag behavior
         mapRenderNodes(new Set());
+        minimapUpdate();
         return true;
       }
     });
   } else {
-    // Switch to force layout
-    // Remove standalone separator
     mapState.standaloneSepY = null;
     mapUpdateStandaloneSeparator();
 
-    // Use current positions as starting points
     mapState.nodes.forEach(function(n) {
       delete n.fx;
       delete n.fy;
@@ -1044,7 +1243,7 @@ function switchMapLayout(mode) {
       .alpha(0.3)
       .on('tick', mapTick);
 
-    // Re-render nodes with force drag behavior
+    // Show standalone nodes in force layout (they participate in simulation)
     mapRenderNodes(new Set());
   }
 }
@@ -1074,7 +1273,6 @@ function mapUpdateLinkPathsInterp() {
   mapState.zoomGroup.select('.links-layer')
     .selectAll('.connection-line')
     .attr('d', function(d) {
-      // Use interpolated positions during animation
       var src = d.source;
       var tgt = d.target;
       var sx = src._interpX !== undefined ? src._interpX : src.x;
@@ -1083,7 +1281,6 @@ function mapUpdateLinkPathsInterp() {
       var ty = tgt._interpY !== undefined ? tgt._interpY : tgt.y;
       var sh = getNodeHeight(src) / 2;
       var th = getNodeHeight(tgt) / 2;
-      // S-curve: bottom of source to top of target
       var midY = (sy + sh + ty - th) / 2;
       return 'M' + sx + ',' + (sy + sh) + ' C' + sx + ',' + midY + ' ' + tx + ',' + midY + ' ' + tx + ',' + (ty - th);
     });
@@ -1092,12 +1289,10 @@ function mapUpdateLinkPathsInterp() {
 function flowConnectionPath(d) {
   var src = d.source;
   var tgt = d.target;
-  // In flow layout, link.source is the child (has FK), link.target is the parent (referenced)
-  // But visually parent is ABOVE child, so the line goes from parent (target) bottom to child (source) top
   var parentX = tgt.x;
-  var parentY = tgt.y + getNodeHeight(tgt) / 2;  // bottom of parent
+  var parentY = tgt.y + getNodeHeight(tgt) / 2;
   var childX = src.x;
-  var childY = src.y - getNodeHeight(src) / 2;   // top of child
+  var childY = src.y - getNodeHeight(src) / 2;
   var midY = (parentY + childY) / 2;
   return 'M' + parentX + ',' + parentY + ' C' + parentX + ',' + midY + ' ' + childX + ',' + midY + ' ' + childX + ',' + childY;
 }
@@ -1128,33 +1323,66 @@ function forceConnectionPath(d) {
 function mapUpdateStandaloneSeparator() {
   var linksLayer = mapState.zoomGroup.select('.links-layer');
 
-  // Remove existing separator
   linksLayer.selectAll('.standalone-separator').remove();
   linksLayer.selectAll('.standalone-label').remove();
+  linksLayer.selectAll('.standalone-header-group').remove();
 
-  if (mapState.standaloneSepY && mapState.layout === 'flow') {
-    // Calculate width bounds
+  if (mapState.standaloneSepY && mapState.layout === 'flow' && mapState.standaloneNodeIds.size > 0) {
     var minX = Infinity, maxX = -Infinity;
     mapState.nodes.forEach(function(n) {
+      if (mapState.standaloneCollapsed && mapState.standaloneNodeIds.has(n.id)) return;
       var nx = n.targetX !== undefined ? n.targetX : n.x;
       var nw = getNodeWidth(n) / 2;
       if (nx - nw < minX) minX = nx - nw;
       if (nx + nw > maxX) maxX = nx + nw;
     });
+    if (minX === Infinity) { minX = 0; maxX = 800; }
     var padding = 40;
 
-    linksLayer.append('line')
-      .attr('class', 'standalone-separator')
-      .attr('x1', minX - padding)
-      .attr('x2', maxX + padding)
-      .attr('y1', mapState.standaloneSepY)
-      .attr('y2', mapState.standaloneSepY);
+    // Clickable header
+    var headerG = linksLayer.append('g')
+      .attr('class', 'standalone-header-group')
+      .style('cursor', 'pointer')
+      .on('click', function(event) {
+        event.stopPropagation();
+        toggleStandaloneCollapse();
+      });
 
-    linksLayer.append('text')
-      .attr('class', 'standalone-label')
+    var chevronChar = mapState.standaloneCollapsed ? '\u25B6' : '\u25BC';
+    var headerText = chevronChar + '  Views / Standalone tables (' + mapState.standaloneNodeIds.size + ')';
+
+    headerG.append('text')
+      .attr('class', 'standalone-header-text')
       .attr('x', minX - padding)
       .attr('y', mapState.standaloneSepY - 8)
-      .text('Views / Standalone tables');
+      .text(headerText);
+
+    if (!mapState.standaloneCollapsed) {
+      linksLayer.append('line')
+        .attr('class', 'standalone-separator')
+        .attr('x1', minX - padding)
+        .attr('x2', maxX + padding)
+        .attr('y1', mapState.standaloneSepY)
+        .attr('y2', mapState.standaloneSepY);
+    }
+  }
+}
+
+function toggleStandaloneCollapse() {
+  mapState.standaloneCollapsed = !mapState.standaloneCollapsed;
+  localStorage.setItem('dbmoggin-standalone-collapsed', mapState.standaloneCollapsed ? 'true' : 'false');
+
+  if (mapState.layout === 'flow') {
+    calculateDagreLayout(mapState.nodes, mapState.links);
+    mapState.nodes.forEach(function(n) {
+      n.x = n.targetX !== undefined ? n.targetX : n.x;
+      n.y = n.targetY !== undefined ? n.targetY : n.y;
+    });
+    mapRenderNodes(new Set());
+    mapUpdatePositions();
+    mapUpdateLinkPaths();
+    mapUpdateStandaloneSeparator();
+    minimapUpdate();
   }
 }
 
@@ -1175,6 +1403,22 @@ function mapRenderLinks() {
     .merge(linkSel);
 }
 
+// ---- Node click handling with focus mode ----
+var _nodeClickTimer = null;
+
+function _handleNodeSingleClick(d) {
+  if (!mapState.focusedNodeId) {
+    // Not in focus mode: enter focus on this table
+    mapEnterFocus(d.id);
+  } else if (d.id === mapState.focusedNodeId) {
+    // Clicking focused table: toggle expand/collapse
+    mapToggleExpand(d);
+  } else {
+    // Clicking a connected table in focus mode: walk focus
+    mapWalkFocus(d.id);
+  }
+}
+
 function mapRenderNodes(addedIds) {
   var nodesLayer = mapState.zoomGroup.select('.nodes-layer');
 
@@ -1192,7 +1436,7 @@ function mapRenderNodes(addedIds) {
         mapUpdateLinkPaths();
       })
       .on('end', function(event, d) {
-        // Keep at dropped position
+        minimapUpdate();
       });
   } else {
     drag = d3.drag()
@@ -1207,7 +1451,6 @@ function mapRenderNodes(addedIds) {
       })
       .on('end', function(event, d) {
         if (!event.active && mapState.simulation) mapState.simulation.alphaTarget(0);
-        // Keep pinned where user dropped it
       });
   }
 
@@ -1224,11 +1467,18 @@ function mapRenderNodes(addedIds) {
     .call(drag)
     .on('click', function(event, d) {
       event.stopPropagation();
-      mapToggleExpand(d);
+      // Debounce to distinguish from dblclick
+      if (_nodeClickTimer) { clearTimeout(_nodeClickTimer); _nodeClickTimer = null; return; }
+      var clickedNode = d;
+      _nodeClickTimer = setTimeout(function() {
+        _nodeClickTimer = null;
+        _handleNodeSingleClick(clickedNode);
+      }, 220);
     })
     .on('dblclick', function(event, d) {
       event.stopPropagation();
       event.preventDefault();
+      if (_nodeClickTimer) { clearTimeout(_nodeClickTimer); _nodeClickTimer = null; }
       mapShowPeek(d);
     })
     .on('mouseenter', function(event, d) {
@@ -1252,14 +1502,22 @@ function mapRenderNodes(addedIds) {
     var w = getNodeWidth(d);
     var h = getNodeHeight(d);
 
+    // Domain color
+    var domColor = getDomainColor(d.name);
+
     // Background rect
-    g.append('rect')
+    var rect = g.append('rect')
       .attr('class', 'node-rect')
       .attr('width', w)
       .attr('height', h)
       .attr('rx', 8)
       .attr('x', -w / 2)
       .attr('y', -h / 2);
+
+    if (domColor) {
+      rect.style('fill', domColor.bg)
+          .style('stroke', domColor.border);
+    }
 
     // Table name
     var titleMaxChars = Math.floor((w - 70) / 8);
@@ -1306,11 +1564,13 @@ function mapRenderNodes(addedIds) {
       var colValueX = w / 2 - padding;
 
       var sample = mapState.sampleCache[d.id];
-      for (var ci = 0; ci < d.columns.length; ci++) {
-        var col = d.columns[ci];
+      var visCols = getVisibleColumns(d);
+      var hiddenCount = getHiddenColCount(d);
+
+      for (var ci = 0; ci < visCols.length; ci++) {
+        var col = visCols[ci];
         var rowY = sepY + 8 + 16 + ci * 22;
 
-        // PK/FK indicator
         if (col.is_pk) {
           g.append('text')
             .attr('class', 'node-col-pk')
@@ -1325,14 +1585,12 @@ function mapRenderNodes(addedIds) {
             .text('\u25cf');
         }
 
-        // Column name
         g.append('text')
           .attr('class', 'node-col-name')
           .attr('x', colNameX)
           .attr('y', rowY)
           .text(truncateText(col.name, 18));
 
-        // Type (shortened)
         var typeStr = shortenType(col.type);
         if (col.max_length) typeStr += '(' + col.max_length + ')';
         g.append('text')
@@ -1341,7 +1599,6 @@ function mapRenderNodes(addedIds) {
           .attr('y', rowY)
           .text(truncateText(typeStr, 14));
 
-        // Sample value
         if (sample && sample[col.name] !== undefined) {
           var val = sample[col.name];
           var valStr = val === null ? 'null' : String(val);
@@ -1353,16 +1610,51 @@ function mapRenderNodes(addedIds) {
             .text(truncateText(valStr, 10));
         }
       }
+
+      // "+N more" indicator for keys-only mode
+      if (hiddenCount > 0) {
+        var moreY = sepY + 8 + 16 + visCols.length * 22;
+        g.append('text')
+          .attr('class', 'node-col-more')
+          .attr('x', -w / 2 + padding + 14)
+          .attr('y', moreY)
+          .text('... +' + hiddenCount + ' more');
+      }
     }
   });
 
-  // Re-apply drag (in case new nodes were added to existing merge)
+  // Apply focus mode visibility
+  if (mapState.focusedNodeId) {
+    var visibleIds = mapGetConnectedNodeIds(mapState.focusedNodeId);
+    merged.classed('focus-hidden', function(d) { return !visibleIds.has(d.id); });
+  } else {
+    merged.classed('focus-hidden', false);
+  }
+
+  // Apply standalone collapse visibility in flow layout
+  if (mapState.layout === 'flow' && mapState.standaloneCollapsed) {
+    merged.classed('focus-hidden', function(d) {
+      if (mapState.focusedNodeId) {
+        var visibleIds = mapGetConnectedNodeIds(mapState.focusedNodeId);
+        return !visibleIds.has(d.id);
+      }
+      return mapState.standaloneNodeIds.has(d.id);
+    });
+  }
+
+  // Apply search dimming
+  if (mapState.mapSearchFilter) {
+    mapApplySearchFilter();
+  }
+
+  // Re-apply drag
   merged.call(drag);
 }
 
 function mapTick() {
   mapUpdatePositions();
   mapUpdateLinkPaths();
+  minimapUpdate();
 }
 
 function mapToggleExpand(d) {
@@ -1372,7 +1664,6 @@ function mapToggleExpand(d) {
   } else {
     mapState.expandedNodes.add(d.id);
     d.expanded = true;
-    // Fetch sample data if not cached
     if (!mapState.sampleCache[d.id]) {
       fetchMapSample(d.schema, d.name, d.id);
     }
@@ -1389,6 +1680,7 @@ function mapToggleExpand(d) {
     mapUpdatePositions();
     mapUpdateLinkPaths();
   }
+  minimapUpdate();
 }
 
 async function fetchMapSample(schema, table, nodeId) {
@@ -1402,7 +1694,6 @@ async function fetchMapSample(schema, table, nodeId) {
         sample[col] = data.rows[0][col];
       });
       mapState.sampleCache[nodeId] = sample;
-      // Re-render to show values
       if (mapState.expandedNodes.has(nodeId)) {
         mapRenderNodes(new Set());
       }
@@ -1416,7 +1707,6 @@ function mapUpdateHighlights() {
   var linksLayer = mapState.zoomGroup.select('.links-layer');
 
   if (!hovered) {
-    // Clear all highlights
     nodesLayer.selectAll('.node-group').classed('dimmed', false);
     linksLayer.selectAll('.connection-line')
       .classed('highlighted-outgoing', false)
@@ -1425,7 +1715,6 @@ function mapUpdateHighlights() {
     return;
   }
 
-  // Find connected node IDs
   var connectedIds = new Set();
   connectedIds.add(hovered);
   mapState.links.forEach(function(l) {
@@ -1456,7 +1745,6 @@ function mapShowPeek(d) {
   var titleEl = document.getElementById('map-peek-title');
   var bodyEl = document.getElementById('map-peek-body');
 
-  // Close if same node
   if (mapState.peekNodeId === d.id && popover.style.display !== 'none') {
     closeMapPeek();
     return;
@@ -1467,10 +1755,8 @@ function mapShowPeek(d) {
   bodyEl.innerHTML = '<div class="peek-loading">Loading data\u2026</div>';
   popover.style.display = 'block';
 
-  // Position near node on screen
   positionMapPeek(d);
 
-  // Fetch data
   fetch('/api/preview/' + encodeURIComponent(d.schema) + '/' + encodeURIComponent(d.name))
     .then(function(r) { return r.json(); })
     .then(function(data) {
@@ -1511,15 +1797,12 @@ function positionMapPeek(d) {
   var popover = document.getElementById('map-peek-popover');
   var nw = getNodeWidth(d) * t.k;
 
-  // Prefer right of node
   var left = rect.left + screenX + nw / 2 + 12;
   var top = rect.top + screenY - 20;
 
-  // If would overflow right, place left
   if (left + 300 > window.innerWidth) {
     left = rect.left + screenX - nw / 2 - 312;
   }
-  // Clamp vertical
   top = Math.max(60, Math.min(top, window.innerHeight - 350));
 
   popover.style.left = left + 'px';
@@ -1541,6 +1824,13 @@ function mapFitToView() {
 
   var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   mapState.nodes.forEach(function(n) {
+    // Skip hidden nodes
+    if (mapState.focusedNodeId) {
+      var visibleIds = mapGetConnectedNodeIds(mapState.focusedNodeId);
+      if (!visibleIds.has(n.id)) return;
+    }
+    if (mapState.layout === 'flow' && mapState.standaloneCollapsed && mapState.standaloneNodeIds.has(n.id)) return;
+
     var nw = getNodeWidth(n) / 2;
     var nh = getNodeHeight(n) / 2;
     if (n.x - nw < minX) minX = n.x - nw;
@@ -1548,6 +1838,8 @@ function mapFitToView() {
     if (n.x + nw > maxX) maxX = n.x + nw;
     if (n.y + nh > maxY) maxY = n.y + nh;
   });
+
+  if (minX === Infinity) return;
 
   var bw = maxX - minX || 1;
   var bh = maxY - minY || 1;
@@ -1575,6 +1867,377 @@ function updateZoomLevel() {
   var el = document.getElementById('map-zoom-level');
   if (el) el.textContent = Math.round(mapState.currentTransform.k * 100) + '%';
 }
+
+// ============================================================
+// Feature 1: Focus Mode
+// ============================================================
+
+function mapGetConnectedNodeIds(nodeId) {
+  var ids = new Set();
+  ids.add(nodeId);
+  mapState.links.forEach(function(l) {
+    var sid = typeof l.source === 'object' ? l.source.id : l.source;
+    var tid = typeof l.target === 'object' ? l.target.id : l.target;
+    if (sid === nodeId) ids.add(tid);
+    if (tid === nodeId) ids.add(sid);
+  });
+  return ids;
+}
+
+function mapEnterFocus(nodeId) {
+  var node = mapState.nodeMap[nodeId];
+  if (!node) return;
+
+  mapState.focusedNodeId = nodeId;
+
+  // Show focus bar
+  var bar = document.getElementById('focus-bar');
+  var nameEl = document.getElementById('focus-bar-name');
+  nameEl.textContent = node.name;
+  bar.style.display = 'flex';
+
+  var visibleIds = mapGetConnectedNodeIds(nodeId);
+
+  // Find parents and children
+  var parents = [];
+  var children = [];
+  mapState.links.forEach(function(l) {
+    var sid = typeof l.source === 'object' ? l.source.id : l.source;
+    var tid = typeof l.target === 'object' ? l.target.id : l.target;
+    // source has FK to target (source is child, target is parent)
+    if (sid === nodeId && mapState.nodeMap[tid]) parents.push(mapState.nodeMap[tid]);
+    if (tid === nodeId && mapState.nodeMap[sid]) children.push(mapState.nodeMap[sid]);
+  });
+
+  // Re-arrange positions: focused at center, parents above, children below
+  var focusX = 0;
+  var focusY = 0;
+
+  node.x = focusX;
+  node.y = focusY;
+  if (node.fx !== undefined) { delete node.fx; delete node.fy; }
+
+  var parentSpacing = 220;
+  var startPX = -(parents.length - 1) * parentSpacing / 2;
+  parents.forEach(function(p, i) {
+    p.x = startPX + i * parentSpacing;
+    p.y = -200;
+    if (p.fx !== undefined) { delete p.fx; delete p.fy; }
+  });
+
+  var childSpacing = 220;
+  var startCX = -(children.length - 1) * childSpacing / 2;
+  children.forEach(function(c, i) {
+    c.x = startCX + i * childSpacing;
+    c.y = 200;
+    if (c.fx !== undefined) { delete c.fx; delete c.fy; }
+  });
+
+  // Hide non-connected nodes
+  var nodesLayer = mapState.zoomGroup.select('.nodes-layer');
+  nodesLayer.selectAll('.node-group')
+    .classed('focus-hidden', function(d) { return !visibleIds.has(d.id); });
+
+  // Hide non-connected links
+  var linksLayer = mapState.zoomGroup.select('.links-layer');
+  linksLayer.selectAll('.connection-line')
+    .classed('focus-hidden', function(l) {
+      var sid = typeof l.source === 'object' ? l.source.id : l.source;
+      var tid = typeof l.target === 'object' ? l.target.id : l.target;
+      return !visibleIds.has(sid) || !visibleIds.has(tid);
+    });
+
+  // Hide standalone separator
+  linksLayer.selectAll('.standalone-separator').style('display', 'none');
+  linksLayer.selectAll('.standalone-header-group').style('display', 'none');
+
+  // Stop simulation in force mode during focus
+  if (mapState.simulation) {
+    mapState.simulation.stop();
+  }
+
+  mapUpdatePositions();
+  mapUpdateLinkPaths();
+
+  setTimeout(function() { mapFitToView(); }, 50);
+  minimapUpdate();
+}
+
+function mapWalkFocus(nodeId) {
+  mapEnterFocus(nodeId);
+}
+
+function mapExitFocus() {
+  mapState.focusedNodeId = null;
+
+  // Hide focus bar
+  document.getElementById('focus-bar').style.display = 'none';
+
+  // Show all nodes and links
+  var nodesLayer = mapState.zoomGroup.select('.nodes-layer');
+  nodesLayer.selectAll('.node-group').classed('focus-hidden', false);
+
+  var linksLayer = mapState.zoomGroup.select('.links-layer');
+  linksLayer.selectAll('.connection-line').classed('focus-hidden', false);
+  linksLayer.selectAll('.standalone-separator').style('display', null);
+  linksLayer.selectAll('.standalone-header-group').style('display', null);
+
+  // Re-apply standalone collapse
+  if (mapState.layout === 'flow' && mapState.standaloneCollapsed) {
+    nodesLayer.selectAll('.node-group')
+      .classed('focus-hidden', function(d) { return mapState.standaloneNodeIds.has(d.id); });
+  }
+
+  // Re-apply current layout
+  if (mapState.layout === 'flow') {
+    calculateDagreLayout(mapState.nodes, mapState.links);
+    mapState.nodes.forEach(function(n) {
+      n.x = n.targetX !== undefined ? n.targetX : n.x;
+      n.y = n.targetY !== undefined ? n.targetY : n.y;
+    });
+    mapUpdatePositions();
+    mapUpdateLinkPaths();
+    mapUpdateStandaloneSeparator();
+  } else {
+    // Restart force simulation
+    if (mapState.simulation) {
+      mapState.simulation.alpha(0.3).restart();
+    } else {
+      var svg = document.getElementById('schema-map');
+      var w = svg.clientWidth;
+      var h = svg.clientHeight;
+      mapState.simulation = d3.forceSimulation(mapState.nodes)
+        .force('link', d3.forceLink(mapState.links).id(function(d) { return d.id; }).distance(200))
+        .force('charge', d3.forceManyBody().strength(-400))
+        .force('center', d3.forceCenter(w / 2, h / 2))
+        .force('collision', d3.forceCollide().radius(function(d) { return getCollisionRadius(d); }))
+        .force('x', d3.forceX(w / 2).strength(0.05))
+        .force('y', d3.forceY(h / 2).strength(0.05))
+        .alphaDecay(0.02)
+        .on('tick', mapTick);
+    }
+  }
+
+  setTimeout(function() { mapFitToView(); }, 100);
+  minimapUpdate();
+}
+
+// ============================================================
+// Feature 2: Search-to-Navigate on Map
+// ============================================================
+
+function mapFilterSearch() {
+  var input = document.getElementById('map-search-input');
+  mapState.mapSearchFilter = input.value.toLowerCase();
+  mapApplySearchFilter();
+}
+
+function mapApplySearchFilter() {
+  var filter = mapState.mapSearchFilter;
+  var nodesLayer = mapState.zoomGroup.select('.nodes-layer');
+  var linksLayer = mapState.zoomGroup.select('.links-layer');
+
+  if (!filter) {
+    nodesLayer.selectAll('.node-group').classed('search-dimmed', false);
+    linksLayer.selectAll('.connection-line').classed('search-dimmed', false);
+    return;
+  }
+
+  var matchingIds = new Set();
+  mapState.nodes.forEach(function(n) {
+    if (n.name.toLowerCase().indexOf(filter) !== -1) {
+      matchingIds.add(n.id);
+    }
+  });
+
+  nodesLayer.selectAll('.node-group')
+    .classed('search-dimmed', function(d) { return !matchingIds.has(d.id); });
+
+  linksLayer.selectAll('.connection-line')
+    .classed('search-dimmed', function(l) {
+      var sid = typeof l.source === 'object' ? l.source.id : l.source;
+      var tid = typeof l.target === 'object' ? l.target.id : l.target;
+      return !matchingIds.has(sid) && !matchingIds.has(tid);
+    });
+}
+
+function mapSearchNavigate() {
+  var filter = mapState.mapSearchFilter;
+  if (!filter) return;
+
+  // Find matching nodes
+  var matches = mapState.nodes.filter(function(n) {
+    return n.name.toLowerCase().indexOf(filter) !== -1;
+  });
+  if (matches.length === 0) return;
+
+  // Navigate to first match
+  var target = matches[0];
+
+  // Clear search
+  mapState.mapSearchFilter = '';
+  document.getElementById('map-search-input').value = '';
+  document.getElementById('map-search-input').blur();
+  mapApplySearchFilter();
+
+  // Zoom to target
+  mapZoomToNode(target);
+
+  // Flash highlight
+  var nodesLayer = mapState.zoomGroup.select('.nodes-layer');
+  nodesLayer.selectAll('.node-group')
+    .filter(function(d) { return d.id === target.id; })
+    .classed('node-focus-flash', true);
+  setTimeout(function() {
+    nodesLayer.selectAll('.node-group').classed('node-focus-flash', false);
+  }, 600);
+}
+
+function mapZoomToNode(node) {
+  var svg = document.getElementById('schema-map');
+  var fullW = svg.clientWidth;
+  var fullH = svg.clientHeight;
+  var scale = Math.max(mapState.currentTransform.k, 0.8);
+
+  var transform = d3.zoomIdentity
+    .translate(fullW / 2, fullH / 2)
+    .scale(scale)
+    .translate(-node.x, -node.y);
+
+  mapState.svgSel.transition().duration(400).call(mapState.zoomBehavior.transform, transform);
+}
+
+// ============================================================
+// Feature 4: Minimap
+// ============================================================
+
+function minimapUpdate() {
+  if (!mapState.minimapVisible || !mapState.nodes.length) return;
+
+  var mmSvg = d3.select('#minimap-svg');
+  mmSvg.selectAll('*').remove();
+
+  var mmW = 180;
+  var mmH = 100;
+  var pad = 6;
+
+  // Determine which nodes to show
+  var visibleNodes = mapState.nodes;
+  if (mapState.focusedNodeId) {
+    var focusIds = mapGetConnectedNodeIds(mapState.focusedNodeId);
+    visibleNodes = mapState.nodes.filter(function(n) { return focusIds.has(n.id); });
+  } else if (mapState.layout === 'flow' && mapState.standaloneCollapsed) {
+    visibleNodes = mapState.nodes.filter(function(n) { return !mapState.standaloneNodeIds.has(n.id); });
+  }
+
+  if (!visibleNodes.length) return;
+
+  // Bounding box of nodes
+  var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  visibleNodes.forEach(function(n) {
+    var nw = getNodeWidth(n) / 2;
+    var nh = getNodeHeight(n) / 2;
+    if (n.x - nw < minX) minX = n.x - nw;
+    if (n.y - nh < minY) minY = n.y - nh;
+    if (n.x + nw > maxX) maxX = n.x + nw;
+    if (n.y + nh > maxY) maxY = n.y + nh;
+  });
+
+  var bw = maxX - minX || 1;
+  var bh = maxY - minY || 1;
+  var scale = Math.min((mmW - pad * 2) / bw, (mmH - pad * 2) / bh);
+
+  var offsetX = (mmW - bw * scale) / 2;
+  var offsetY = (mmH - bh * scale) / 2;
+
+  // Draw node rectangles
+  visibleNodes.forEach(function(n) {
+    var nw = getNodeWidth(n);
+    var nh = getNodeHeight(n);
+    var x = (n.x - nw / 2 - minX) * scale + offsetX;
+    var y = (n.y - nh / 2 - minY) * scale + offsetY;
+    var w = nw * scale;
+    var h = nh * scale;
+
+    var domColor = getDomainColor(n.name);
+    var rect = mmSvg.append('rect')
+      .attr('class', 'minimap-node')
+      .attr('x', x)
+      .attr('y', y)
+      .attr('width', Math.max(w, 2))
+      .attr('height', Math.max(h, 1.5))
+      .attr('rx', 1);
+
+    if (domColor) {
+      rect.style('fill', domColor.border);
+    }
+  });
+
+  // Draw viewport rectangle
+  var svg = document.getElementById('schema-map');
+  var svgW = svg.clientWidth;
+  var svgH = svg.clientHeight;
+  var t = mapState.currentTransform;
+
+  // Visible area in graph coordinates
+  var viewLeft = -t.x / t.k;
+  var viewTop = -t.y / t.k;
+  var viewWidth = svgW / t.k;
+  var viewHeight = svgH / t.k;
+
+  // Convert to minimap coordinates
+  var vpX = (viewLeft - minX) * scale + offsetX;
+  var vpY = (viewTop - minY) * scale + offsetY;
+  var vpW = viewWidth * scale;
+  var vpH = viewHeight * scale;
+
+  mmSvg.append('rect')
+    .attr('class', 'minimap-viewport')
+    .attr('x', vpX)
+    .attr('y', vpY)
+    .attr('width', vpW)
+    .attr('height', vpH);
+
+  // Store minimap params for click handling
+  mapState._minimapParams = {
+    minX: minX, minY: minY, scale: scale,
+    offsetX: offsetX, offsetY: offsetY,
+  };
+}
+
+function toggleMinimap() {
+  mapState.minimapVisible = !mapState.minimapVisible;
+  localStorage.setItem('dbmoggin-minimap', mapState.minimapVisible ? 'true' : 'false');
+  var mm = document.getElementById('minimap');
+  mm.classList.toggle('hidden', !mapState.minimapVisible);
+  if (mapState.minimapVisible) minimapUpdate();
+}
+
+// Minimap click handler
+document.addEventListener('click', function(e) {
+  var mm = document.getElementById('minimap');
+  if (!mm || !mm.contains(e.target)) return;
+  if (!mapState._minimapParams) return;
+
+  var rect = mm.getBoundingClientRect();
+  var clickX = e.clientX - rect.left;
+  var clickY = e.clientY - rect.top;
+
+  var p = mapState._minimapParams;
+  var graphX = (clickX - p.offsetX) / p.scale + p.minX;
+  var graphY = (clickY - p.offsetY) / p.scale + p.minY;
+
+  var svg = document.getElementById('schema-map');
+  var svgW = svg.clientWidth;
+  var svgH = svg.clientHeight;
+  var currentScale = mapState.currentTransform.k;
+
+  var transform = d3.zoomIdentity
+    .translate(svgW / 2 - graphX * currentScale, svgH / 2 - graphY * currentScale)
+    .scale(currentScale);
+
+  mapState.svgSel.transition().duration(300).call(mapState.zoomBehavior.transform, transform);
+});
 
 // ---- Connection form logic ----
 
@@ -1627,7 +2290,6 @@ async function doConnect() {
     payload = { host: host, port: parseInt(port, 10), database: database, user: user, password: password };
   }
 
-  // Disable button, show loading
   btn.disabled = true;
   btn.textContent = 'Connecting\u2026';
 
@@ -1640,7 +2302,7 @@ async function doConnect() {
     var result = await resp.json();
 
     if (result.success) {
-      state.schema = null; // will be set by WS message or loadSchema
+      state.schema = null;
       updateConnInfo(result);
       showApp();
       loadSchema(false);
@@ -1687,10 +2349,10 @@ function showConnectionPage() {
   document.querySelector('.main').style.display = 'none';
   document.getElementById('map-container').style.display = 'none';
   closeMapPeek();
-  // Reset map state so it re-initializes on next connect
   mapState.initialized = false;
   mapState.nodes = [];
   mapState.links = [];
+  mapState.focusedNodeId = null;
   if (mapState.simulation) {
     mapState.simulation.stop();
     mapState.simulation = null;

@@ -857,6 +857,36 @@ body {
   margin: 0 4px;
 }
 
+/* ---- Cols toggle (keys only) ---- */
+.cols-toggle {
+  display: flex;
+  gap: 0;
+  background: var(--bg-tertiary);
+  border-radius: 4px;
+  padding: 2px;
+  font-size: 11px;
+}
+
+.cols-toggle-btn {
+  padding: 2px 8px;
+  border: none;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cols-toggle-btn:hover { color: var(--text-primary); }
+
+.cols-toggle-btn.active {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+}
+
 /* ---- Standalone separator line in SVG ---- */
 .standalone-separator {
   stroke: var(--text-tertiary);
@@ -870,6 +900,27 @@ body {
   font-family: var(--font-sans);
   font-size: 11px;
   font-style: italic;
+}
+
+/* ---- Standalone collapse header ---- */
+.standalone-header-group {
+  cursor: pointer;
+}
+
+.standalone-header-group:hover .standalone-header-text {
+  fill: var(--text-secondary);
+}
+
+.standalone-header-text {
+  fill: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  user-select: none;
+}
+
+.standalone-chevron-icon {
+  fill: var(--text-tertiary);
+  transition: transform 0.2s ease;
 }
 
 /* ---- SVG node styles ---- */
@@ -886,7 +937,9 @@ body {
 }
 
 .node-group.dimmed { opacity: 0.3; transition: opacity 0.2s ease; }
-.node-group:not(.dimmed) { transition: opacity 0.2s ease; }
+.node-group.search-dimmed { opacity: 0.15; transition: opacity 0.2s ease; }
+.node-group:not(.dimmed):not(.search-dimmed) { transition: opacity 0.2s ease; }
+.node-group.focus-hidden { display: none; }
 
 .node-title {
   fill: var(--text-primary);
@@ -938,6 +991,13 @@ body {
 .node-col-fk {
   fill: var(--accent-teal);
   font-size: 10px;
+}
+
+.node-col-more {
+  fill: var(--text-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-style: italic;
 }
 
 /* ---- Dark mode SVG node overrides ---- */
@@ -1024,6 +1084,207 @@ body {
 
 .connection-line.dimmed {
   stroke-opacity: 0.1;
+}
+
+.connection-line.search-dimmed {
+  stroke-opacity: 0.08;
+}
+
+.connection-line.focus-hidden {
+  display: none;
+}
+
+/* ---- Focus mode indicator bar ---- */
+.focus-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  background: var(--bg-secondary);
+  border: 1px solid var(--accent-purple);
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.focus-bar strong {
+  color: var(--accent-purple-text);
+}
+
+.focus-bar-close {
+  background: none;
+  border: none;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 2px;
+  transition: color 0.15s ease;
+}
+
+.focus-bar-close:hover {
+  color: var(--text-primary);
+}
+
+/* ---- Map search bar ---- */
+.map-search-wrap {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  z-index: 12;
+  width: 240px;
+}
+
+.map-search-input {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+}
+
+.map-search-input:focus {
+  border-color: var(--accent-purple);
+}
+
+.map-search-kbd {
+  right: 10px;
+}
+
+/* ---- Node focus flash ---- */
+.node-focus-flash .node-rect {
+  animation: node-purple-flash 600ms ease-out;
+}
+
+@keyframes node-purple-flash {
+  0%   { stroke: var(--accent-purple); stroke-width: 3; }
+  100% { stroke: var(--border-subtle); stroke-width: 1; }
+}
+
+/* ---- Minimap ---- */
+.minimap {
+  position: absolute;
+  bottom: 60px;
+  left: 12px;
+  width: 180px;
+  height: 100px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  overflow: hidden;
+  z-index: 10;
+  cursor: pointer;
+}
+
+.minimap.hidden {
+  display: none;
+}
+
+.minimap-toggle-btn {
+  position: absolute;
+  bottom: 60px;
+  left: 198px;
+  z-index: 10;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.minimap.hidden ~ .minimap-toggle-btn {
+  left: 12px;
+}
+
+.minimap-toggle-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-hover);
+}
+
+.minimap-viewport {
+  fill: var(--accent-purple);
+  fill-opacity: 0.15;
+  stroke: var(--accent-purple);
+  stroke-opacity: 0.5;
+  stroke-width: 1;
+}
+
+.minimap-node {
+  fill: var(--text-tertiary);
+  rx: 1;
+}
+
+/* ---- Domain legend ---- */
+.domain-legend {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  z-index: 12;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+  max-width: 200px;
+}
+
+.domain-legend-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  user-select: none;
+  gap: 6px;
+}
+
+.domain-legend-header:hover {
+  color: var(--text-primary);
+}
+
+.domain-legend-chevron {
+  transition: transform 0.2s ease;
+}
+
+.domain-legend.expanded .domain-legend-chevron {
+  transform: rotate(90deg);
+}
+
+.domain-legend-body {
+  display: none;
+  padding: 0 10px 8px;
+}
+
+.domain-legend.expanded .domain-legend-body {
+  display: block;
+}
+
+.domain-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0;
+  color: var(--text-secondary);
+}
+
+.domain-legend-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
 }
 
 /* ---- Map peek popover ---- */
